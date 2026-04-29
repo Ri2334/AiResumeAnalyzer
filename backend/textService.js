@@ -79,8 +79,8 @@ class TextService {
 
     const cleaned = this.cleanText(text);
 
-    if (cleaned.length < 50) {
-      throw new Error('Job description is too short.');
+    if (cleaned.length < 20) {
+      throw new Error('Job description is too short. Please provide at least 20 characters.');
     }
 
     if (cleaned.length > 30000) {

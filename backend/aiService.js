@@ -36,7 +36,7 @@ Return ONLY valid JSON matching this exact structure (no additional text):
   ]
 }`;
 
-    return await this._callAPI(prompt);
+    return await this._callAPI(prompt, 'resume');
   }
 
   /**
@@ -63,18 +63,18 @@ Return ONLY valid JSON matching this exact structure (no additional text):
   "recommendations": [<array of 2-4 suggestions to improve resume for this role>]
 }`;
 
-    return await this._callAPI(prompt);
+    return await this._callAPI(prompt, 'ats');
   }
 
   /**
    * Internal method to call AI API
    * @private
    */
-  async _callAPI(prompt) {
+  async _callAPI(prompt, analysisType = 'resume') {
     if (this.provider === config.API_PROVIDERS.GEMINI) {
-      return await this._callGemini(prompt);
+      return await this._callGemini(prompt, analysisType);
     } else if (this.provider === config.API_PROVIDERS.OPENROUTER) {
-      return await this._callOpenRouter(prompt);
+      return await this._callOpenRouter(prompt, analysisType);
     }
     throw new Error(`Unsupported AI provider: ${this.provider}`);
   }
@@ -83,8 +83,13 @@ Return ONLY valid JSON matching this exact structure (no additional text):
    * Call Gemini API
    * @private
    */
-  async _callGemini(prompt) {
-    const models = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  async _callGemini(prompt, analysisType) {
+    const models = [
+      'gemini-2.5-flash',
+      'gemini-2.5-pro',
+      'gemini-2.0-flash',
+      'gemini-1.5-flash',
+    ];
 
     for (const model of models) {
       try {
@@ -94,6 +99,9 @@ Return ONLY valid JSON matching this exact structure (no additional text):
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+            },
           }),
           timeout: config.API_TIMEOUT,
         });
@@ -109,8 +117,10 @@ Return ONLY valid JSON matching this exact structure (no additional text):
         if (response.ok && !json.error) {
           const aiResponse = json.candidates?.[0]?.content?.parts?.[0]?.text;
           if (aiResponse) {
-            return this._parseJSONResponse(aiResponse);
+            return this._parseJSONResponse(aiResponse, analysisType);
           }
+        } else if (json.error?.message) {
+          console.error(`Gemini model ${model} error:`, json.error.message);
         }
       } catch (e) {
         console.error(`Gemini model ${model} failed:`, e.message);
@@ -124,7 +134,7 @@ Return ONLY valid JSON matching this exact structure (no additional text):
    * Call OpenRouter API
    * @private
    */
-  async _callOpenRouter(prompt) {
+  async _callOpenRouter(prompt, analysisType) {
     try {
       const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -144,7 +154,7 @@ Return ONLY valid JSON matching this exact structure (no additional text):
 
       if (response.ok && json.choices?.[0]?.message?.content) {
         const aiResponse = json.choices[0].message.content;
-        return this._parseJSONResponse(aiResponse);
+        return this._parseJSONResponse(aiResponse, analysisType);
       }
 
       throw new Error(json.error?.message || 'OpenRouter API error');
@@ -158,7 +168,7 @@ Return ONLY valid JSON matching this exact structure (no additional text):
    * Parse and validate JSON response from AI
    * @private
    */
-  _parseJSONResponse(responseText) {
+  _parseJSONResponse(responseText, analysisType = 'resume') {
     // Extract JSON from response (in case there's extra text)
     const jsonMatch = responseText.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
@@ -167,10 +177,26 @@ Return ONLY valid JSON matching this exact structure (no additional text):
 
     try {
       const parsed = JSON.parse(jsonMatch[0]);
-      
-      // Validate structure
-      if (!parsed.score || !parsed.strengths || !parsed.weaknesses) {
-        throw new Error('Missing required fields in AI response');
+
+      if (analysisType === 'ats') {
+        if (typeof parsed.match_score === 'undefined') {
+          throw new Error('Missing ATS match score in AI response');
+        }
+
+        return {
+          success: true,
+          data: {
+            match_score: Math.min(100, Math.max(0, Number(parsed.match_score) || 0)),
+            matched_keywords: Array.isArray(parsed.matched_keywords) ? parsed.matched_keywords : [],
+            missing_keywords: Array.isArray(parsed.missing_keywords) ? parsed.missing_keywords : [],
+            analysis: typeof parsed.analysis === 'string' ? parsed.analysis : '',
+            recommendations: Array.isArray(parsed.recommendations) ? parsed.recommendations : [],
+          },
+        };
+      }
+
+      if (typeof parsed.score === 'undefined' || !Array.isArray(parsed.strengths) || !Array.isArray(parsed.weaknesses)) {
+        throw new Error('Missing required resume fields in AI response');
       }
 
       return {
